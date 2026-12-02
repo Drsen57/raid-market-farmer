@@ -55,7 +55,7 @@ from screen_capture import (
     preferred_window_handle,
 )
 
-NO_BUYABLE_GRACE_SECONDS = 15
+NO_BUYABLE_GRACE_SECONDS = 5
 NO_BUYABLE_PAUSE_SECONDS = 15 * 60
 MARKET_REFRESH_GRACE_SECONDS = 1
 PASSIVE_SCAN_INTERVAL_MS = 1_000
@@ -355,6 +355,16 @@ class MarketInspector(QMainWindow):
             "QPushButton:disabled { background-color: #888; color: #eee; }"
         )
         self.auto_buy_button.toggled.connect(self.toggle_auto_buy)
+        self.refresh_override_button = QPushButton("refresh")
+        self.refresh_override_button.setEnabled(False)
+        self.refresh_override_button.setStyleSheet(
+            "QPushButton { background-color: #9bd8f5; color: #17324d; "
+            "font-weight: bold; padding: 6px 12px; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #dcecf4; color: #71808a; }"
+        )
+        self.refresh_override_button.clicked.connect(
+            self.override_refresh_wait
+        )
 
         self.purchase_option_checkboxes: dict[str, QCheckBox] = {}
         purchase_options = QHBoxLayout()
@@ -440,6 +450,7 @@ class MarketInspector(QMainWindow):
         controls.addLayout(purchase_options)
         controls.addWidget(self.total_spent_label)
         controls.addStretch()
+        controls.addWidget(self.refresh_override_button)
         controls.addWidget(self.debug_controls_toggle)
 
         self.results = QTableWidget(0, 5)
@@ -538,6 +549,7 @@ class MarketInspector(QMainWindow):
         self.auto_buy_active = True
         self.market_scan_timer.setInterval(AUTO_BUY_SCAN_INTERVAL_MS)
         self.waiting_for_no_buyable = False
+        self.refresh_override_button.setEnabled(False)
         self.timeout_deadline = None
         self.pause_reason = None
         self.no_buyable_since = None
@@ -576,6 +588,7 @@ class MarketInspector(QMainWindow):
         self.auto_buy_active = False
         self.market_scan_timer.setInterval(PASSIVE_SCAN_INTERVAL_MS)
         self.waiting_for_no_buyable = False
+        self.refresh_override_button.setEnabled(False)
         self.timeout_deadline = None
         self.pause_reason = None
         self.no_buyable_since = None
@@ -622,6 +635,7 @@ class MarketInspector(QMainWindow):
         if self.waiting_for_no_buyable:
             self.refresh_countdown_timer.stop()
             self.waiting_for_no_buyable = False
+            self.refresh_override_button.setEnabled(False)
             self.timeout_deadline = None
             self.pause_reason = None
             self.processed_card_keys.clear()
@@ -840,13 +854,14 @@ class MarketInspector(QMainWindow):
 
     def start_no_buyable_timeout(self) -> None:
         self.waiting_for_no_buyable = True
+        self.refresh_override_button.setEnabled(True)
         self.pause_reason = "no_buyable"
         self.timeout_deadline = time.monotonic() + NO_BUYABLE_PAUSE_SECONDS
         self.refresh_countdown_timer.start()
         self.pause_live_processing()
         self.update_timeout_countdown()
         self.status.setText(
-            "No buyable offers were detected for 15 seconds. Capture and "
+            "No buyable offers were detected for 5 seconds. Capture and "
             "vision are paused for 15 minutes."
         )
 
@@ -862,6 +877,7 @@ class MarketInspector(QMainWindow):
             )
             return False
         self.waiting_for_no_buyable = True
+        self.refresh_override_button.setEnabled(True)
         self.pause_reason = "market_refresh"
         self.timeout_deadline = (
             time.monotonic() + seconds + MARKET_REFRESH_GRACE_SECONDS
@@ -926,19 +942,30 @@ class MarketInspector(QMainWindow):
         if remaining > 0:
             return
 
+        self.resume_auto_buy_after_refresh()
+
+    def override_refresh_wait(self) -> None:
+        if not self.auto_buy_active or not self.waiting_for_no_buyable:
+            return
+        self.resume_auto_buy_after_refresh(overridden=True)
+
+    def resume_auto_buy_after_refresh(self, *, overridden: bool = False) -> None:
         resumed_after = self.pause_reason
         self.refresh_countdown_timer.stop()
         self.timeout_deadline = None
         self.waiting_for_no_buyable = False
+        self.refresh_override_button.setEnabled(False)
         self.pause_reason = None
         self.no_buyable_since = None
         self.processed_card_keys.clear()
         self.purchase_flow_active = True
-        self.click_status_label.setText(
-            "Auto-buy: Market refresh elapsed; restarting capture"
-            if resumed_after == "market_refresh"
-            else "Auto-buy: timeout elapsed; restarting capture"
-        )
+        if overridden:
+            resume_message = "Auto-buy: refresh override; restarting capture"
+        elif resumed_after == "market_refresh":
+            resume_message = "Auto-buy: Market refresh elapsed; restarting capture"
+        else:
+            resume_message = "Auto-buy: timeout elapsed; restarting capture"
+        self.click_status_label.setText(resume_message)
         self.start_viewing()
         if self.window_capture is None:
             self.stop_auto_buy()
@@ -1570,33 +1597,34 @@ class MarketInspector(QMainWindow):
             if action_kind != "close" and self.pending_offer is None:
                 next_offer = self._next_unprocessed_offer()
                 if next_offer is None:
-                    if self.auto_buy_active and self.analysis.is_market_page:
+                    if self.auto_buy_active:
                         self.step_action_in_progress = False
                         self.purchase_flow_active = True
-                        if market_has_uncertain_buy_candidates(
-                            self.analysis, self.enabled_purchase_categories()
-                        ):
-                            self.no_buyable_since = None
-                            self.click_status_label.setText(
-                                "Auto-buy: possible eligible offer not verified; "
-                                "continuing scans"
-                            )
-                            self.click_status_label.setStyleSheet(
-                                "font-weight: bold; color: #8a5700;"
-                            )
-                            self.set_input_diagnostic(
-                                "Auto-buy found a possible eligible offer whose "
-                                "purchase or eligibility evidence is incomplete; "
-                                "scanning continues without pausing.",
-                                error=True,
-                            )
-                            return
-                        if not market_has_remaining_selected_offers(
-                            self.analysis, self.enabled_purchase_categories()
-                        ):
-                            if self.start_market_refresh_wait():
+                        if self.analysis.is_market_page:
+                            if market_has_uncertain_buy_candidates(
+                                self.analysis, self.enabled_purchase_categories()
+                            ):
                                 self.no_buyable_since = None
+                                self.click_status_label.setText(
+                                    "Auto-buy: possible eligible offer not verified; "
+                                    "continuing scans"
+                                )
+                                self.click_status_label.setStyleSheet(
+                                    "font-weight: bold; color: #8a5700;"
+                                )
+                                self.set_input_diagnostic(
+                                    "Auto-buy found a possible eligible offer whose "
+                                    "purchase or eligibility evidence is incomplete; "
+                                    "scanning continues without pausing.",
+                                    error=True,
+                                )
                                 return
+                            if not market_has_remaining_selected_offers(
+                                self.analysis, self.enabled_purchase_categories()
+                            ):
+                                if self.start_market_refresh_wait():
+                                    self.no_buyable_since = None
+                                    return
                         now = time.monotonic()
                         if self.no_buyable_since is None:
                             self.no_buyable_since = now
@@ -1611,17 +1639,6 @@ class MarketInspector(QMainWindow):
                         )
                         self.click_status_label.setStyleSheet(
                             "font-weight: bold; color: #8a5700;"
-                        )
-                        return
-                    if self.auto_buy_active:
-                        self.no_buyable_since = None
-                        self.step_action_in_progress = False
-                        self.purchase_flow_active = True
-                        self.click_status_label.setText(
-                            "Auto-buy: Market not verified; continuing scans"
-                        )
-                        self.click_status_label.setStyleSheet(
-                            "font-weight: bold; color: #a33;"
                         )
                         return
                     self._cancel_step_action(
@@ -1662,11 +1679,32 @@ class MarketInspector(QMainWindow):
                     self.analysis, action_offer
                 )
                 if get_button is None:
+                    grace_remaining: int | None = None
+                    if self.auto_buy_active:
+                        now = time.monotonic()
+                        if self.no_buyable_since is None:
+                            self.no_buyable_since = now
+                        elapsed = now - self.no_buyable_since
+                        if elapsed >= NO_BUYABLE_GRACE_SECONDS:
+                            self.start_no_buyable_timeout()
+                            return
+                        grace_remaining = math.ceil(
+                            NO_BUYABLE_GRACE_SECONDS - elapsed
+                        )
                     self._wait_for_purchase_update(
                         f"Target not verified: {verification_error}. "
                         "No click was sent."
                     )
+                    if grace_remaining is not None:
+                        self.click_status_label.setText(
+                            "Auto-buy: target not verified "
+                            f"({grace_remaining}s before timeout)"
+                        )
+                        self.click_status_label.setStyleSheet(
+                            "font-weight: bold; color: #8a5700;"
+                        )
                     return
+                self.no_buyable_since = None
                 x, y, width, height = get_button.bounds
                 point = (x + width // 2, y + height // 2)
                 action_kind = "get"
@@ -2114,6 +2152,15 @@ class MarketInspector(QMainWindow):
             return
 
         annotated = QPixmap(self.source_pixmap)
+        if self.waiting_for_no_buyable:
+            grayscale_image = annotated.toImage().convertToFormat(
+                QImage.Format.Format_Grayscale8
+            )
+            annotated = QPixmap.fromImage(
+                grayscale_image.convertToFormat(
+                    QImage.Format.Format_RGB32
+                )
+            )
         painter = QPainter(annotated)
         show_market_offers = (
             self.analysis is not None

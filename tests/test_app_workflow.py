@@ -262,7 +262,7 @@ class AppWorkflowTests(unittest.TestCase):
                 restarted_window.window_capture = None
                 restarted_window.close()
 
-    def test_no_buyable_grace_period_starts_timeout_after_fifteen_seconds(self):
+    def test_no_buyable_grace_period_starts_timeout_after_five_seconds(self):
         window = self.make_window()
         window.auto_buy_active = True
         window.purchase_flow_active = True
@@ -283,16 +283,16 @@ class AppWorkflowTests(unittest.TestCase):
             self.assertEqual(window.no_buyable_since, 100.0)
             self.assertFalse(window.waiting_for_no_buyable)
 
-            with patch("app.time.monotonic", return_value=114.0):
+            with patch("app.time.monotonic", return_value=104.0):
                 window.step_action_in_progress = True
                 window._execute_next_action()
             self.assertFalse(window.waiting_for_no_buyable)
 
-            with patch("app.time.monotonic", return_value=115.0):
+            with patch("app.time.monotonic", return_value=105.0):
                 window.step_action_in_progress = True
                 window._execute_next_action()
             self.assertTrue(window.waiting_for_no_buyable)
-            self.assertEqual(window.timeout_deadline, 1015.0)
+            self.assertEqual(window.timeout_deadline, 1005.0)
         finally:
             window.stop_auto_buy()
             window.window_capture = None
@@ -313,6 +313,7 @@ class AppWorkflowTests(unittest.TestCase):
             self.assertFalse(window.market_scan_timer.isActive())
             self.assertTrue(window.refresh_countdown_timer.isActive())
             self.assertEqual(window.timeout_deadline, 1000.0)
+            self.assertTrue(window.refresh_override_button.isEnabled())
             self.assertFalse(window.refresh_timer_label.isHidden())
             self.assertEqual(
                 window.refresh_timer_label.text(),
@@ -333,6 +334,35 @@ class AppWorkflowTests(unittest.TestCase):
             request_analysis.assert_not_called()
         finally:
             window.stop_auto_buy()
+            window.window_capture = None
+            window.close()
+
+    def test_preview_is_grayscale_during_refresh_pause(self):
+        window = self.make_window()
+        try:
+            window.source_pixmap = window.pixmap_from_bgr(
+                np.full((300, 500, 3), (0, 0, 255), dtype=np.uint8)
+            )
+            window.is_market_page = True
+            window.waiting_for_no_buyable = True
+
+            window.render_preview()
+
+            paused_pixmap = window.preview.pixmap()
+            self.assertIsNotNone(paused_pixmap)
+            paused_color = paused_pixmap.toImage().pixelColor(10, 10)
+            self.assertEqual(
+                (paused_color.red(), paused_color.green(), paused_color.blue()),
+                (paused_color.red(),) * 3,
+            )
+
+            window.waiting_for_no_buyable = False
+            window.render_preview()
+            active_pixmap = window.preview.pixmap()
+            self.assertIsNotNone(active_pixmap)
+            active_color = active_pixmap.toImage().pixelColor(10, 10)
+            self.assertGreater(active_color.red(), active_color.green())
+        finally:
             window.window_capture = None
             window.close()
 
@@ -364,6 +394,7 @@ class AppWorkflowTests(unittest.TestCase):
             self.assertEqual(window.pause_reason, "market_refresh")
             self.assertEqual(window.timeout_deadline, 1030.0)
             self.assertTrue(capture.stopped)
+            self.assertTrue(window.refresh_override_button.isEnabled())
             self.assertFalse(window.refresh_timer_label.isHidden())
             self.assertEqual(
                 window.refresh_timer_label.text(),
@@ -374,6 +405,116 @@ class AppWorkflowTests(unittest.TestCase):
                     window.current_state_text(),
                     "Waiting for refresh in 15:30",
                 )
+        finally:
+            window.stop_auto_buy()
+            window.window_capture = None
+            window.close()
+
+    def test_not_on_market_page_starts_fifteen_minute_timeout_after_grace(self):
+        window = self.make_window()
+        window.auto_buy_active = True
+        window.purchase_flow_active = True
+        window.step_action_in_progress = True
+        window.analysis = MarketAnalysis(
+            image_width=1793,
+            image_height=729,
+            detections=(),
+            is_market_page=False,
+            silver_balance=None,
+            refresh_timer=None,
+            offers=(),
+        )
+        try:
+            with patch("app.time.monotonic", return_value=100.0):
+                window._execute_next_action()
+            self.assertEqual(window.no_buyable_since, 100.0)
+            self.assertFalse(window.waiting_for_no_buyable)
+
+            with patch("app.time.monotonic", return_value=115.0):
+                window.step_action_in_progress = True
+                capture = window.window_capture
+                window._execute_next_action()
+
+            self.assertTrue(window.waiting_for_no_buyable)
+            self.assertEqual(window.pause_reason, "no_buyable")
+            self.assertEqual(window.timeout_deadline, 1015.0)
+            self.assertTrue(capture.stopped)
+            self.assertTrue(window.refresh_override_button.isEnabled())
+            self.assertEqual(
+                window.refresh_timer_label.text(),
+                "Waiting for refresh in: 15:00",
+            )
+        finally:
+            window.stop_auto_buy()
+            window.window_capture = None
+            window.close()
+
+    def test_unverified_target_screen_starts_fifteen_minute_timeout(self):
+        window = self.make_window()
+        window.auto_buy_active = True
+        window.purchase_flow_active = True
+        window.pending_offer = window.analysis.offers[0]
+        window.pending_card_key = (0, False)
+        window.analysis = MarketAnalysis(
+            image_width=1793,
+            image_height=729,
+            detections=(),
+            is_market_page=False,
+            silver_balance=None,
+            refresh_timer=None,
+            offers=(),
+        )
+        try:
+            with patch("app.time.monotonic", return_value=100.0):
+                window.step_action_in_progress = True
+                window._execute_next_action()
+
+            self.assertEqual(window.no_buyable_since, 100.0)
+            self.assertFalse(window.waiting_for_no_buyable)
+            self.assertIn("5s before timeout", window.click_status_label.text())
+
+            with patch("app.time.monotonic", return_value=105.0):
+                window.step_action_in_progress = True
+                capture = window.window_capture
+                window._execute_next_action()
+
+            self.assertTrue(window.waiting_for_no_buyable)
+            self.assertEqual(window.pause_reason, "no_buyable")
+            self.assertEqual(window.timeout_deadline, 1005.0)
+            self.assertTrue(capture.stopped)
+            self.assertTrue(window.refresh_override_button.isEnabled())
+            self.assertEqual(
+                window.refresh_timer_label.text(),
+                "Waiting for refresh in: 15:00",
+            )
+        finally:
+            window.stop_auto_buy()
+            window.window_capture = None
+            window.close()
+
+    def test_refresh_button_overrides_cooldown_and_restarts_capture(self):
+        window = self.make_window()
+        try:
+            window.auto_buy_active = True
+            with patch("app.time.monotonic", return_value=100.0):
+                window.start_no_buyable_timeout()
+            self.assertTrue(window.refresh_override_button.isEnabled())
+
+            def restart_capture():
+                window.window_capture = FakeCapture()
+                window.capture_timer.start()
+                window.market_scan_timer.start()
+
+            with patch.object(window, "start_viewing", side_effect=restart_capture):
+                window.refresh_override_button.click()
+
+            self.assertFalse(window.waiting_for_no_buyable)
+            self.assertIsNone(window.timeout_deadline)
+            self.assertFalse(window.refresh_countdown_timer.isActive())
+            self.assertFalse(window.refresh_override_button.isEnabled())
+            self.assertIsNotNone(window.window_capture)
+            self.assertTrue(window.capture_timer.isActive())
+            self.assertTrue(window.market_scan_timer.isActive())
         finally:
             window.stop_auto_buy()
             window.window_capture = None
@@ -416,8 +557,13 @@ class AppWorkflowTests(unittest.TestCase):
             )
             self.assertIs(controls.itemAt(2).widget(), window.total_spent_label)
             self.assertIs(
-                controls.itemAt(4).widget(), window.debug_controls_toggle
+                controls.itemAt(4).widget(), window.refresh_override_button
             )
+            self.assertEqual(window.refresh_override_button.text(), "refresh")
+            self.assertIs(
+                controls.itemAt(5).widget(), window.debug_controls_toggle
+            )
+            self.assertIn("#9bd8f5", window.refresh_override_button.styleSheet())
             self.assertIn("#c94c4c", window.auto_buy_button.styleSheet())
             self.assertIn("#2e9d57", window.auto_buy_button.styleSheet())
             with patch.object(window, "scan_current_frame"):

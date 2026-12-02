@@ -89,7 +89,7 @@ star icon shown beside the confirmation-screen title.
 When no offers in the selected categories remain on the verified Market,
 Auto-buy pauses capture until the visible Market refresh timer elapses, then
 restarts capture if Auto-buy remains on. If selected-category offers remain
-but none are buyable, it keeps checking for 15 seconds; if no buyable offer
+but none are buyable, it keeps checking for 5 seconds; if no buyable offer
 appears, capture and scanning pause for 15 minutes before resuming. Uncertain
 offer eligibility or purchase state keeps scanning active. Turning Auto-buy
 off cancels either pause.
