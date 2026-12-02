@@ -313,7 +313,16 @@ class AppWorkflowTests(unittest.TestCase):
             self.assertFalse(window.market_scan_timer.isActive())
             self.assertTrue(window.refresh_countdown_timer.isActive())
             self.assertEqual(window.timeout_deadline, 1000.0)
-            self.assertIn("15:00", window.refresh_timer_label.text())
+            self.assertFalse(window.refresh_timer_label.isHidden())
+            self.assertEqual(
+                window.refresh_timer_label.text(),
+                "Waiting for refresh in: 15:00",
+            )
+            with patch("app.time.monotonic", return_value=100.0):
+                self.assertEqual(
+                    window.current_state_text(),
+                    "Waiting for refresh in 15:00",
+                )
             with (
                 patch.object(window, "stop_viewing") as stop_viewing,
                 patch.object(window, "_request_analysis") as request_analysis,
@@ -355,7 +364,16 @@ class AppWorkflowTests(unittest.TestCase):
             self.assertEqual(window.pause_reason, "market_refresh")
             self.assertEqual(window.timeout_deadline, 1030.0)
             self.assertTrue(capture.stopped)
-            self.assertIn("15:30", window.refresh_timer_label.text())
+            self.assertFalse(window.refresh_timer_label.isHidden())
+            self.assertEqual(
+                window.refresh_timer_label.text(),
+                "Waiting for refresh in: 15:30",
+            )
+            with patch("app.time.monotonic", return_value=100.0):
+                self.assertEqual(
+                    window.current_state_text(),
+                    "Waiting for refresh in 15:30",
+                )
         finally:
             window.stop_auto_buy()
             window.window_capture = None

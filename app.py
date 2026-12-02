@@ -418,7 +418,6 @@ class MarketInspector(QMainWindow):
             self.click_status_label,
             self.page_label,
             self.silver_label,
-            self.refresh_timer_label,
             self.input_diagnostic_label,
             self.target_verification_label,
             self.persistence_status_label,
@@ -430,7 +429,6 @@ class MarketInspector(QMainWindow):
             self.click_status_label,
             self.page_label,
             self.silver_label,
-            self.refresh_timer_label,
             self.input_diagnostic_label,
             self.target_verification_label,
             self.persistence_status_label,
@@ -492,6 +490,7 @@ class MarketInspector(QMainWindow):
         layout.addLayout(controls)
         layout.addWidget(self.debug_controls)
         layout.addWidget(self.preview, 3)
+        layout.addWidget(self.refresh_timer_label)
         layout.addWidget(self.purchase_statistics_table)
         layout.addWidget(self.results, 2)
 
@@ -800,9 +799,7 @@ class MarketInspector(QMainWindow):
             )
             minutes, seconds = divmod(remaining, 60)
             countdown = f"{minutes:02d}:{seconds:02d}"
-            if self.pause_reason == "market_refresh":
-                return f"Refresh in {countdown}"
-            return f"Paused {countdown}"
+            return f"Waiting for refresh in {countdown}"
         if self.auto_buy_active:
             if self.awaiting_market_return:
                 return "Confirming purchase"
@@ -912,13 +909,15 @@ class MarketInspector(QMainWindow):
             else f"{minutes:02d}:{seconds:02d}"
         )
         if self.pause_reason == "market_refresh":
-            self.refresh_timer_label.setText(f"Market refresh in: {countdown}")
+            self.refresh_timer_label.setText(
+                f"Waiting for refresh in: {countdown}"
+            )
             self.click_status_label.setText(
                 f"Auto-buy: waiting for Market refresh ({countdown})"
             )
         else:
             self.refresh_timer_label.setText(
-                f"Auto-buy resumes in: {countdown}"
+                f"Waiting for refresh in: {countdown}"
             )
             self.click_status_label.setText(
                 f"Auto-buy: paused ({countdown})"
